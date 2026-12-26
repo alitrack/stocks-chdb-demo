@@ -77,3 +77,40 @@ uv run --with polars==2.2.0 --with datafusion==56.0.0 --with pyarrow==26.0.1 --w
 ```
 
 For broader coverage see the [Apache corpus](https://github.com/apache/parquet-testing), [Apache compatibility discussion](https://github.com/apache/parquet-format/issues/441) and [Parquity providers](https://github.com/sovsparrow/parquity/blob/v0.2.0/docs/providers.md). This test adds an in-browser reader and repeated value checks to a narrowly scoped stock data regression.
+
+## Native and browser readers
+
+The incorrect values also appeared outside the browser. We tested the same 30 files as above, checking SHA-256 against the previous run and again in Chromium before registration. Each cell counts files. We ran the full matrix twice per clickhouse-local version, reading each file three times per reader per run. Every repeat gave the same classification. An error means an explicit rejection for miniblock width 33. A wrong value means a successful query returned different numbers even after accounting for order.
+
+| Reader | Engine | Old V2 correct | Old V2 wrong values | Old V2 errors | Other files correct |
+|---|---|---:|---:|---:|---:|
+| DuckDB Python | 2.0.1 | 6 | 0 | 0 | 24/24 |
+| DuckDB-WASM 1.32.0 | 1.4.3 | 6 | 0 | 0 | 24/24 |
+| chDB-WASM 0.4.0 | 26.5.1.1 | 2 | 4 | 0 | 24/24 |
+| clickhouse-local | 26.8.77.10 | 2 | 4 | 0 | 24/24 |
+| clickhouse-local | 26.12.8.12 | 2 | 0 | 4 | 24/24 |
+| chDB 4.6.0 with chdb-core 26.12.0 | 26.12.1.1 | 2 | 0 | 4 | 24/24 |
+
+The affected orders were ACB, BAC, BCA and CAB. [ClickHouse 26.12.8.12 checks the width](https://github.com/ClickHouse/ClickHouse/blob/v26.12.8.12-stable/src/Processors/Formats/Impl/Parquet/Decoding.cpp#L1087-L1088). The versions differ across targets. This experiment cannot isolate a WASM effect or date the first change. Rejection prevents use of those values but does not repair a file. Regenerate affected data from a trusted source. A successful DuckDB read alone cannot establish interoperability.
+
+### Repeat on Linux x86-64
+
+Use uv with Python 3.12 and 3.14, Chromium on PATH, curl and a fresh working directory for assets. From this repository root, get the pinned [stock demo](https://github.com/alitrack/stocks-parquet-demo/tree/9d20ff355572e4a0a62c51a8dc74c6c79575e0e0) web assets. The script checks all seven local DuckDB assets before loading the bundled extension. No stock data or running server is required.
+
+```sh
+mkdir -p .cache/matrix
+cd .cache/matrix
+curl -fsSL https://codeload.github.com/alitrack/stocks-parquet-demo/tar.gz/9d20ff355572e4a0a62c51a8dc74c6c79575e0e0 -o demo.tgz
+tar -xzf demo.tgz --strip-components=1 --wildcards '*/web/vendor/*' '*/web/extensions/*'
+curl -fsSL https://registry.npmjs.org/@duckdb/duckdb-wasm/-/duckdb-wasm-1.32.0.tgz -o duck.tgz
+tar -xzf duck.tgz -C web/vendor --strip-components=2 package/dist/duckdb-eh.wasm package/dist/duckdb-browser-eh.worker.js
+cd ../..
+```
+
+Download the Linux amd64 `clickhouse-common-static` tarballs from [26.8.77.10](https://github.com/ClickHouse/ClickHouse/releases/tag/v26.8.77.10-lts) and [26.12.8.12](https://github.com/ClickHouse/ClickHouse/releases/tag/v26.12.8.12-stable). Verify the release digests and extract into separate directories. Run the command twice per binary, saving each run separately.
+
+```sh
+uv run --python 3.12 --with chdb==4.6.0 --with chdb-core==26.12.0 --with playwright --with duckdb==2.0.1 --with pyarrow==26.0.1 python tests/native_matrix.py .cache/matrix/web /path/to/usr/bin/clickhouse > run.jsonl
+```
+
+Each clickhouse-local query starts a new process. The other clients stay in the same Python process or browser workers for one run. Expect exit 1 because the script flags any disagreement or error. Inspect the version line and 30 records for completeness, expected arrays, SHA-256 and individual responses. The study used Chromium 159.0.8154.58. No timings were compared.
