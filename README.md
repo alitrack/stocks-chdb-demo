@@ -53,3 +53,27 @@ uv run --with duckdb==2.1.0.dev2612211253 --with pyarrow==26.0.1 --with playwrig
 [DuckDB issue 27454](https://github.com/duckdb/duckdb/issues/27454) documents the writer computing deltas with the wrong integer width. [PR 30106](https://github.com/duckdb/duckdb/pull/30106) corrects the arithmetic for physical INT32 columns. The tested development build contains that fix. The writer change applies when creating new files. Existing files still need regeneration.
 
 In a separate check of the 12 original intraday shards written by DuckDB 2.0.1, PyArrow failed on 9 of 439 volume row groups. Those were exactly the groups whose maximum exceeded 2147483647. This observation alone is not a general failure criterion. Rewriting the verified V1 data as V2 with the development build preserved all 28,386,526 rows in order, allowed PyArrow to read every volume group and yielded the expected A4 count and sum on five consecutive browser runs. The published demo keeps the V1 workaround and its original benchmark results.
+
+## Five readers, six orders
+
+Can we reproduce the volume discrepancy without aggregation? In Chromium we queried `SELECT v` three times per file in one worker. Four permutations returned incorrect values on every read of the old V2 files. The incorrect numbers can vary. Each of the other readers scanned each file once per run. We repeated the experiment in a fresh process. File hashes and per-read classifications agreed across runs.
+
+Each cell counts files matching the original ordered UInt32 values on every read. The letters A, B and C stand for 0, 1500000000 and 3000000000. All files have three rows with identical min and max statistics. These statistics cannot distinguish the following outcomes.
+
+| ZSTD writer | DuckDB 2.0.1 | PyArrow 26.0.1 | Polars 2.2.0 | DataFusion 56.0.0 | chDB-WASM 0.4.0 |
+|---|---|---|---|---|---|
+| DuckDB 2.0.1 V2 | 6/6 | 1/6 | 6/6 | 1/6 | 2/6 |
+| DuckDB 2.0.1 V1 | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 |
+| DuckDB 2.1.0.dev2612211253 V1 | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 |
+| DuckDB 2.1.0.dev2612211253 V2 | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 |
+| PyArrow 26.0.1 delta encoding | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 |
+
+On the first row, PyArrow and DataFusion accepted ABC and raised errors for the other orders. chDB-WASM returned the expected values for ABC and CBA and different values for ACB, BAC, BCA and CAB. This is a regression example for the [known writer defect](https://github.com/duckdb/duckdb/pull/30106). Rejecting invalid input is appropriate. A matching read does not establish format compliance. These six orders do not estimate prevalence or establish behavior in native ClickHouse. We used Chromium 159.0.8154.58 and ClickHouse 26.5.1.1 inside WASM.
+
+Run from the repository root with uv, curl and Chromium. The script generates 30 small files and uses the verified npm archive from the preceding test. No stock data is needed. Expect exit 1 for disagreements. Check for a version header and 30 JSON records before interpreting the exit code. Each record contains the input, file SHA-256, encodings and all returned arrays or error excerpts.
+
+```sh
+uv run --with polars==2.2.0 --with datafusion==56.0.0 --with pyarrow==26.0.1 --with duckdb==2.0.1 --with playwright python tests/interop.py > interop.jsonl
+```
+
+For broader coverage see the [Apache corpus](https://github.com/apache/parquet-testing), [Apache compatibility discussion](https://github.com/apache/parquet-format/issues/441) and [Parquity providers](https://github.com/sovsparrow/parquity/blob/v0.2.0/docs/providers.md). This test adds an in-browser reader and repeated value checks to a narrowly scoped stock data regression.

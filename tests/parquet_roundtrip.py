@@ -25,7 +25,7 @@ class Quiet(SimpleHTTPRequestHandler):
         pass
 
 
-def main(folder):
+def prepare_vendor(folder):
     (folder / "index.html").write_text("<title>Parquet check</title>")
     archive = ROOT / ".cache/ch.tgz"
     if not archive.exists():
@@ -65,6 +65,10 @@ def main(folder):
                 raise ValueError(file)
             with stream:
                 dest.write_bytes(stream.read())
+
+
+def main(folder):
+    prepare_vendor(folder)
     conn = duckdb.connect()
     print(
         "DuckDB", conn.execute("pragma version").fetchone(), "PyArrow", pa.__version__
