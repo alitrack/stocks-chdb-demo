@@ -114,3 +114,29 @@ uv run --python 3.12 --with chdb==4.6.0 --with chdb-core==26.12.0 --with playwri
 ```
 
 Each clickhouse-local query starts a new process. The other clients stay in the same Python process or browser workers for one run. Expect exit 1 because the script flags any disagreement or error. Inspect the version line and 30 records for completeness, expected arrays, SHA-256 and individual responses. The study used Chromium 159.0.8154.58. No timings were compared.
+
+## Apache fixtures and list counts
+
+A null list and an empty list can produce different SQL counts after a reader change. We selected 14 files (1,701 rows) for full ordered value comparison from [Apache parquet-testing](https://github.com/apache/parquet-testing/tree/dd09f3582a7aa86ad6cc6d8445972c845b7b9698/data), plus one separate timestamp range probe. This is a targeted sample, not a compliance score.
+
+The five clients agreed with PyArrow 26.0.1 on 11 files including delta integers, five decimal representations, byte stream split floats, nullable integer pages, RLE booleans, a legacy list and an empty list. The delta integer reference also matched Apache's CSV. Decimal values were checked against 1 through 24. We compare numeric values, not physical schemas or floating-point bit patterns. Each client ran each query once in each of two runs with the same classifications.
+
+DuckDB 2.0.1 and DuckDB-WASM (engine 1.4.3) matched the reference on all 14. ClickHouse local 26.12.8.12, chDB (26.12.1.1) and chDB-WASM (26.5.1.1) mapped null lists to empty arrays on `list_columns`, `nested_lists.snappy` and `datapage_v2.snappy`. This is a [documented ClickHouse choice](https://github.com/ClickHouse/ClickHouse/issues/132584#issuecomment-7094051798). Keep a separate presence flag before conversion if missing and empty have different meanings.
+
+The tuples below give total rows, `COUNT(column)` and the number of empty arrays. Both DuckDB clients agreed, as did all three ClickHouse clients.
+
+| Fixture and column | DuckDB | ClickHouse |
+|---|---|---|
+| `list_columns.utf8_list` | 3, 2, 0 | 3, 3, 1 |
+| `datapage_v2.snappy.e` | 5, 3, 0 | 5, 5, 2 |
+| `null_list.emptylist` | 1, 1, 1 | 1, 1, 1 |
+
+The [legacy Spark INT96 file](https://github.com/apache/parquet-testing/blob/dd09f3582a7aa86ad6cc6d8445972c845b7b9698/data/int96_from_spark.md) includes years 9999 and 290000. The query reads all six rows. Only the third timestamp is scored (9999-12-31 03:00 UTC, 253402225200000000 epoch microseconds). DuckDB-WASM returned that value. Native DuckDB and all three ClickHouse clients raised range errors on the file. We make no claim about the last timestamp or which row triggered each error. The JSON output preserves all returned timestamps for inspection.
+
+Use the preceding browser setup and the 26.12.8.12 binary. Run twice with distinct output paths. Each run should produce a version header and 18 records (15 value queries and three counts). Exit 1 flags any difference or error including the cases above. Check the individual records for unexpected failures. The script verifies fixture hashes and checks the bytes again in Chromium. It reports the first differing row per query.
+
+```sh
+curl -fsSL https://codeload.github.com/apache/parquet-testing/tar.gz/dd09f3582a7aa86ad6cc6d8445972c845b7b9698 -o .cache/matrix/apache.tgz
+tar -xzf .cache/matrix/apache.tgz -C .cache/matrix --strip-components=1 --wildcards '*/data/*'
+uv run --python 3.12 --with chdb==4.6.0 --with chdb-core==26.12.0 --with playwright --with duckdb==2.0.1 --with pyarrow==26.0.1 python tests/apache_matrix.py .cache/matrix/web /path/to/usr/bin/clickhouse .cache/matrix/data > apache.jsonl
+```

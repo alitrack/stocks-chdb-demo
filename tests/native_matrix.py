@@ -61,9 +61,9 @@ def browser_read(page, name, digest):
     )
 
 
-def local(binary, folder, sql):
+def local(binary, folder, sql, fmt="TSV"):
     p = subprocess.run(
-        [binary, "local", "--query", sql, "--format", "TSV"],
+        [binary, "local", "--query", sql, "--format", fmt],
         cwd=folder,
         capture_output=True,
         text=True,
