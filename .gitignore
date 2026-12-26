@@ -1,0 +1,6 @@
+.cache/
+web/vendor/
+web/data/
+web/points/
+web/stats.json
+__pycache__/
