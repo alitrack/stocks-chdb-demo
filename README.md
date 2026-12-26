@@ -140,3 +140,35 @@ curl -fsSL https://codeload.github.com/apache/parquet-testing/tar.gz/dd09f3582a7
 tar -xzf .cache/matrix/apache.tgz -C .cache/matrix --strip-components=1 --wildcards '*/data/*'
 uv run --python 3.12 --with chdb==4.6.0 --with chdb-core==26.12.0 --with playwright --with duckdb==2.0.1 --with pyarrow==26.0.1 python tests/apache_matrix.py .cache/matrix/web /path/to/usr/bin/clickhouse .cache/matrix/data > apache.jsonl
 ```
+
+## SQL migration checks
+
+A left join produced the same three rows by count and the same total of 30, but different averages. Left keys 1 and 2 join to right rows (1, 10) and (1, 20). DuckDB leaves the missing value null. ClickHouse supplies zero for this non-nullable right column by default. This changes the denominator from two to three.
+
+```sql
+SELECT count(*), count(r.v), CAST(sum(r.v) AS BIGINT), avg(r.v)
+FROM (SELECT 1 AS k UNION ALL SELECT 2 AS k) l
+LEFT JOIN (SELECT 1 AS k, 10 AS v UNION ALL SELECT 1 AS k, 20 AS v) r
+ON l.k = r.k
+```
+
+We used inline SQL to separate query behavior from Parquet decoding. On two runs of 14 hand-picked cases, eight default queries agreed across five clients. Six differed. For each difference we chose a target matching DuckDB's values and checked a ClickHouse variant against it.
+
+| Case | DuckDB defaults | ClickHouse defaults | Tested ClickHouse change |
+|---|---|---|---|
+| Left join above | 3, 2, 30, 15 | 3, 3, 30, 10 | Append `SETTINGS join_use_nulls=1` |
+| SUM on zero rows, non-nullable input | NULL | 0 | `sumOrNull(x)` |
+| Round DOUBLE 2.5 | 3 | 2 | Use `DECIMAL(9,2)` for this literal |
+| Round DOUBLE -2.5 | -3 | -2 | Use `DECIMAL(9,2)` for this literal |
+| `DECIMAL(9,2)` 1.00 / 8.00 | 0.125 | 0.12 | `divideDecimal(toDecimal64('1.00',2),toDecimal64('8.00',2),3)` |
+| First match of `([A-Z]+)[.]csv` on `IBM.csv` | IBM.csv | IBM | Capture the entire token with `([A-Z]+[.]csv)` |
+
+The other cases cover all-null and mixed aggregates, decimal ties of both signs, null join keys, ascending null ordering and two instants around Shanghai midnight on leap day. The DuckDB date expression adds eight hours for those instants only. Numeric comparisons use small values and ignore result types. Choose precision, scale, rounding and missing-value semantics for your own application. These examples do not establish general translation rules.
+
+Use the [native and browser setup](#native-and-browser-readers) and the 26.12.8.12 executable. Tested with DuckDB 2.0.1, DuckDB-WASM engine 1.4.3, chDB engine 26.12.1.1 and chDB-WASM engine 26.5.1.1 in Chromium 159.0.8154.58.
+
+```sh
+uv run --python 3.12 --with chdb==4.6.0 --with chdb-core==26.12.0 --with playwright --with duckdb==2.0.1 --with pyarrow==26.0.1 python tests/sql_semantics.py .cache/matrix/web /path/to/usr/bin/clickhouse > semantics.jsonl
+```
+
+Expect one version line and 20 query records including six reruns with explicit semantics. `match` checks the common target. `as_expected` checks each client's baseline for the original queries and the common target for every rewrite. Exit 0 means both the differences and the aligned results were reproduced. The script fails on client errors or unexpected values. In a negative control, changing the aligned join setting back to zero failed only that record and returned exit 1.
