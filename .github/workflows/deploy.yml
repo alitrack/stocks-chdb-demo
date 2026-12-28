@@ -28,6 +28,7 @@ jobs:
           python scripts/assets.py
           python scripts/points.py
           test -s web/index.html
+      - run: python3 shared_chdb.py
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
